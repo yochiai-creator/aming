@@ -422,13 +422,13 @@ function destRank_(dest){
   return (i>=0) ? i : DEST_ORDER.length;
 }
 function dateKeyFromName_(name){
-  var m=name.match(/\((\d{2})年(\d{1,2})月(\d{1,2})日\)/);
+  var m=hankakuName_(name).match(/\((\d{2})年(\d{1,2})月(\d{1,2})日\)/);
   if(!m) return -1;
   return (2000+parseInt(m[1],10))*10000+parseInt(m[2],10)*100+parseInt(m[3],10);
 }
 /** 日程表変更ファイル名の「(25年9月16日)」部分から「9/16」を取り出す。無ければnull。 */
 function srcDateTag_(name){
-  var m=name.match(/\((\d{2})年(\d{1,2})月(\d{1,2})日\)/);
+  var m=hankakuName_(name).match(/\((\d{2})年(\d{1,2})月(\d{1,2})日\)/);
   if(!m) return null;
   return parseInt(m[2],10)+'/'+parseInt(m[3],10);
 }

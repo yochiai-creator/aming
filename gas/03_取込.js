@@ -38,8 +38,12 @@ function latestSourceFile_() {
   }
   return best;
 }
+// ファイル名の全角数字・全角かっこを半角に（12/1 版が「(26年１２月１日)」で日付が読めず、11/26 版のままだった）
+function hankakuName_(name) {
+  return String(name || '').replace(/[０-９（）]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+}
 function fileDateKey_(name) {
-  const m = /(\d{2})年(\d{1,2})月(\d{1,2})日/.exec(name);
+  const m = /(\d{2})年(\d{1,2})月(\d{1,2})日/.exec(hankakuName_(name));
   return m ? '20' + m[1] + m[2].padStart(2, '0') + m[3].padStart(2, '0') : '00000000';
 }
 
