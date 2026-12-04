@@ -127,16 +127,18 @@ function generateArmPDF_core_(src){
     if(lastRow < 6){ Logger.log('データ行なし'); return false; }
     var n = lastRow - 5;
 
-    var insp = sh.getRange(6,COL.insp,n,1).getValues();
-    var kk   = sh.getRange(6,COL.kk,  n,1).getValues();
-    var zu   = sh.getRange(6,COL.zu,  n,1).getValues();
-    var go   = sh.getRange(6,COL.go,  n,1).getValues();
-    var spec = sh.getRange(6,COL.spec,n,1).getValues();
-    var ship = sh.getRange(6,COL.ship,n,1).getValues();
-    var info = sh.getRange(6,COL.info,n,1).getValues();
-    var dest = sh.getRange(6,COL.dest,n,1).getValues();
-    var kenki = sh.getRange(6,COL.kenki,n,1).getValues();
-    var order = sh.getRange(6,COL.order,n,1).getValues();
+    // aming 12/4：変換で #ERROR! だらけ（数式が残った版）なら、Excel が保存した値を直接読む
+    var all = sh.getRange(1,1,lastRow,Math.max(sh.getLastColumn(),COL.dest)).getValues();
+    if (xlsxBadCount_(all) > 200) {
+      try {
+        var direct = xlsxSheetValues_(src.getBlob(), SHEET_NAME);
+        Logger.log('変換で #ERROR! ' + xlsxBadCount_(all) + ' か所 → Excelの値を直接読む（#エラー ' + xlsxBadCount_(direct) + ' か所）');
+        if (xlsxBadCount_(direct) < xlsxBadCount_(all)) { all = direct; n = all.length - 5; }
+      } catch (e) { Logger.log('Excelの直接読み失敗: ' + e); }
+    }
+    var colOf = function(c){ var a=[]; for(var i=0;i<n;i++){ var r=all[i+5]||[]; a.push([r[c-1]===undefined?'':r[c-1]]); } return a; };
+    var insp = colOf(COL.insp), kk = colOf(COL.kk), zu = colOf(COL.zu), go = colOf(COL.go), spec = colOf(COL.spec);
+    var ship = colOf(COL.ship), info = colOf(COL.info), dest = colOf(COL.dest), kenki = colOf(COL.kenki), order = colOf(COL.order);
 
     var start = midnight_(new Date());
     var end = new Date(start.getTime()); end.setDate(end.getDate()+DAYS);

@@ -59,13 +59,21 @@ function importFile_(file) {
   try {
     const sh = SpreadsheetApp.openById(tmp.id).getSheetByName(cfg_('SRC_SHEET'));
     if (!sh) throw new Error('シート「' + cfg_('SRC_SHEET') + '」がありません: ' + file.getName());
-    const values = sh.getDataRange().getValues();
+    let values = sh.getDataRange().getValues();
+    // 12/4：変換で #ERROR! だらけ（数式が残った版）なら、Excel が保存した値を直接読む
+    if (xlsxBadCount_(values) > 200) {
+      try {
+        const direct = xlsxSheetValues_(file.getBlob(), cfg_('SRC_SHEET'));
+        console.log('変換で #ERROR! %s か所 → Excelの値を直接読む（#エラー %s か所）', xlsxBadCount_(values), xlsxBadCount_(direct));
+        if (xlsxBadCount_(direct) < xlsxBadCount_(values)) values = direct;
+      } catch (e) { console.warn('Excelの直接読み失敗: ' + e); }
+    }
     const parsed = parseShipValues_(values);
     // 12/4：Googleシートに変換すると数式が #ERROR! になる版があり、出荷日などが空で台帳を上書きするところだった
     // → 出荷日が入っているアームが今の台帳の8割未満、または #ERROR! だらけなら取り込まない（次の版を待つ）
     const shipN = parsed.arms.filter(a => a['出荷日']).length;
     const curN = loadArms_().filter(a => a['出荷日']).length;
-    let errN = 0; values.forEach(r => r.forEach(c => { if (c === '#ERROR!') errN++; }));
+    const errN = xlsxBadCount_(values);
     if ((curN >= 100 && shipN < curN * 0.8) || errN > 500) {
       appendRows_(CONFIG.SHEETS.LOG, [[stamp, file.getName() + '（取込中止：Excelが正しく読めない 出荷日あり ' + shipN + ' / 今 ' + curN + '、#ERROR! ' + errN + '）', 0, 0, 0, 0]]);
       throw new Error('取込を止めました：' + file.getName() + ' が正しく読めません（出荷日あり ' + shipN + ' / 今の台帳 ' + curN + '、#ERROR! ' + errN + ' か所）');
@@ -209,3 +217,112 @@ function appendRows_(name, rows) {
 }
 
 if (typeof module !== 'undefined') module.exports = {parseShipValues_, fmtDate_, cleanCell_, fileDateKey_, diffArm_, goneKeys_};
+
+/* ===== Excel(.xlsx/.xlsm)の中の値を直接読む（12/4） =====
+ * 26年12月4日版は Googleシートに変換すると #ERROR! だらけになった（いつもの版は「出荷明細」に数式が1つも無い＝値だけ。
+ * この版は数式が残ったまま＝12MBで倍の大きさ。参照先のセルが消されている等で Google が計算し直せない）。
+ * Excel が最後に計算して保存した値（<v>）はファイルの中に残っているので、変換が #ERROR! だらけの時だけそれを読む。
+ * 返す形は getValues() と同じ（日付書式の数値は Date、エラーは '#REF!' 等の文字）。 */
+function xlsxBadCount_(values) {
+  let n = 0;
+  values.forEach(r => r.forEach(c => { if (typeof c === 'string' && /^#(ERROR!|REF!|NAME\?|N\/A)$/.test(c)) n++; }));
+  return n;
+}
+/** ファイル → {values, via}。まず今まで通り Googleシートに変換、#ERROR! だらけなら Excel の値を直接読む */
+function xlsxSheetValues_(blob, sheetName) {
+  const zip = Utilities.unzip(blob.copyBlob().setContentType('application/zip'));
+  const files = {};
+  zip.forEach(b => { files[b.getName()] = b; });
+  return xlsxParse_(name => files[name] ? files[name].getDataAsString('UTF-8') : null, sheetName,
+    (y, m, d, ms) => new Date(y, m, d, 0, 0, 0, ms));
+}
+function xlsxUnesc_(s) {
+  return s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_, e) =>
+    e === 'lt' ? '<' : e === 'gt' ? '>' : e === 'amp' ? '&' : e === 'quot' ? '"' : e === 'apos' ? "'" :
+    String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)));
+}
+function xlsxColNum_(letters) { let n = 0; for (let i = 0; i < letters.length; i++) n = n * 26 + letters.charCodeAt(i) - 64; return n; }
+/** 純粋関数：read(パス)→文字列。mkDate(年,月0始まり,日,ミリ秒)→Date。maxCol 列まで */
+function xlsxParse_(read, sheetName, mkDate, maxCol) {
+  maxCol = maxCol || 200;
+  const wb = read('xl/workbook.xml'), rels = read('xl/_rels/workbook.xml.rels') || '';
+  if (!wb) throw new Error('Excelの中身が読めません');
+  let rid = null;
+  wb.replace(/<sheet\b[^>]*>/g, t => {
+    const nm = /\bname="([^"]*)"/.exec(t), id = /\br:id="([^"]*)"/.exec(t);
+    if (nm && id && xlsxUnesc_(nm[1]) === sheetName) rid = id[1];
+    return t;
+  });
+  if (!rid) throw new Error('シート「' + sheetName + '」がありません');
+  let target = null;
+  rels.replace(/<Relationship\b[^>]*>/g, t => {
+    const id = /\bId="([^"]*)"/.exec(t), tg = /\bTarget="([^"]*)"/.exec(t);
+    if (id && tg && id[1] === rid) target = tg[1];
+    return t;
+  });
+  if (!target) throw new Error('シート「' + sheetName + '」の場所がわかりません');
+  const path = target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '');
+  // 共有文字列
+  const sst = [], ss = read('xl/sharedStrings.xml') || '';
+  const siRe = /<si>([\s\S]*?)<\/si>/g; let m;
+  while ((m = siRe.exec(ss))) {
+    let t = '', tm; const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+    const body = m[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, '');  // ふりがなは除く
+    while ((tm = tRe.exec(body))) t += tm[1];
+    sst.push(xlsxUnesc_(t));
+  }
+  // 日付の書式（styles の cellXfs の numFmtId）
+  const st = read('xl/styles.xml') || '', custom = {};
+  st.replace(/<numFmt\b[^>]*>/g, t => {
+    const id = /numFmtId="(\d+)"/.exec(t), code = /formatCode="([^"]*)"/.exec(t);
+    if (id && code) custom[id[1]] = xlsxUnesc_(code[1]);
+    return t;
+  });
+  const isDateFmt = id => {
+    if ((id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58)) return true;
+    const c = custom[id]; if (!c) return false;
+    return /[ymdh]/i.test(c.replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '').replace(/\\./g, ''));
+  };
+  const xfDate = [], xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(st);
+  if (xfs) xfs[1].replace(/<xf\b[^>]*>/g, t => { const id = /numFmtId="(\d+)"/.exec(t); xfDate.push(isDateFmt(id ? +id[1] : 0)); return t; });
+  const toDate = serial => {
+    const days = Math.floor(serial), ms = Math.round((serial - days) * 86400000);
+    return mkDate(1899, 11, 30 + days, ms);
+  };
+  // シート本体：<row> ごとに <c>
+  const xml = read(path);
+  if (!xml) throw new Error('シート「' + sheetName + '」の中身がありません');
+  const out = []; let width = 0;
+  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, cRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  let r, rowNo = 0;
+  while ((r = rowRe.exec(xml))) {
+    const rn = /\br="(\d+)"/.exec(r[1]); rowNo = rn ? +rn[1] : rowNo + 1;
+    if (!r[2]) continue;
+    const row = []; let c, colNo = 0;
+    cRe.lastIndex = 0;
+    while ((c = cRe.exec(r[2]))) {
+      const ref = /\br="([A-Z]+)\d+"/.exec(c[1]); colNo = ref ? xlsxColNum_(ref[1]) : colNo + 1;
+      if (colNo > maxCol || !c[2]) continue;
+      const t = (/\bt="([^"]*)"/.exec(c[1]) || [])[1] || 'n', s = +((/\bs="(\d+)"/.exec(c[1]) || [])[1] || 0);
+      let v;
+      if (t === 'inlineStr') { let x = '', tm; const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g; while ((tm = tRe.exec(c[2]))) x += tm[1]; v = xlsxUnesc_(x); }
+      else {
+        const vm = /<v>([\s\S]*?)<\/v>/.exec(c[2]); if (!vm) continue;
+        const raw = vm[1];
+        if (t === 's') v = sst[+raw] == null ? '' : sst[+raw];
+        else if (t === 'str' || t === 'e') v = xlsxUnesc_(raw);
+        else if (t === 'b') v = raw === '1';
+        else { const num = Number(raw); v = isNaN(num) ? xlsxUnesc_(raw) : (xfDate[s] ? toDate(num) : num); }
+      }
+      row[colNo - 1] = v;
+      if (colNo > width) width = colNo;
+    }
+    out[rowNo - 1] = row;
+  }
+  for (let i = 0; i < out.length; i++) {
+    const row = out[i] || [];
+    for (let j = 0; j < width; j++) if (row[j] === undefined) row[j] = '';
+    row.length = width; out[i] = row;
+  }
+  return out;
+}
