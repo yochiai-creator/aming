@@ -103,10 +103,11 @@ function checkAndGenerateArmPDF(){
 
   Logger.log('更新を検知: ' + res.file.getName());
   var ok = generateArmPDF_core_(res.file);
-  if(ok) props.setProperty(LAST_SOURCE_KEY, sig);
+  if(ok || PDF_BAD_) props.setProperty(LAST_SOURCE_KEY, sig);
 }
 
 
+var PDF_BAD_ = ''; // 元ファイルが読めなかった時の理由（同じ元ファイルでは作り直さない）
 /** 実際の生成処理。成功時true、対象データ0件などでスキップした場合false。 */
 function generateArmPDF_core_(src){
   Logger.log('元ファイル: '+src.getName());
@@ -161,6 +162,23 @@ function generateArmPDF_core_(src){
     // aming：同じ元ファイルで作り直す時（塗装済の○が増えた・今すぐ作る）は、最初に作った時と同じ基準と比べる＝赤字が消えない
     var props = PropertiesService.getScriptProperties(), srcSig = sourceSignature_(src), sameSrc = props.getProperty(SNAP_SRC_KEY) === srcSig;
     var prevSnapshot = sameSrc ? loadSnapshot_(SNAPSHOT_BASE_NAME) : loadSnapshot_();
+    // 前回が読めない元ファイルで作った小さいPDFだった時（12/4 版は22行だけ）は、その前の基準と比べる＝ほぼ全部が赤字にならないように
+    if (!sameSrc && prevSnapshot && Object.keys(prevSnapshot).length < 100) {
+      var bsnap = loadSnapshot_(SNAPSHOT_BASE_NAME);
+      if (bsnap && Object.keys(bsnap).length > Object.keys(prevSnapshot).length * 3) prevSnapshot = bsnap;
+    }
+    // aming 12/4：Googleシートに変換した時に数式が #ERROR! になる版（26年12月4日・12MB）で、出荷日が読めず1ページだけのPDFになった
+    // → 読めた行が前回の半分未満、または #ERROR! だらけなら作らない（前のPDFのまま）。同じ元ファイルでは作り直しもしない
+    PDF_BAD_ = '';
+    var errN = 0; for (var ei = 0; ei < n; ei++) { if (String(insp[ei][0]) === '#ERROR!' || String(ship[ei][0]) === '#ERROR!') errN++; }
+    var prevN = prevSnapshot ? Object.keys(prevSnapshot).length : 0;
+    if ((prevN >= 50 && rows.length < prevN * 0.5) || errN > 200) {
+      PDF_BAD_ = '元ファイルが正しく読めないのでPDFを作りませんでした（読めた行 ' + rows.length + ' / 前回 ' + prevN + '、#ERROR! ' + errN + ' か所）。Googleシートに変換すると数式がエラーになっています';
+      Logger.log(PDF_BAD_);
+      PropertiesService.getScriptProperties().setProperty('ARM_PDF_BAD', src.getName() + '：' + PDF_BAD_);
+      return false;
+    }
+    PropertiesService.getScriptProperties().deleteProperty('ARM_PDF_BAD');
     if (!sameSrc) writeSnapshotFile_(SNAPSHOT_BASE_NAME, prevSnapshot);
     markChanges_(rows, prevSnapshot);
     // 前回のスナップショットに建機号機・注文番号が無い（11/19 より前に作った）分は aming の台帳から補う
@@ -620,7 +638,7 @@ function armCheck_() {
 function armReport_(res, ok, t0) {
   var pdf = ok ? newestArmPdf_() : null;
   var rep = {
-    結果: ok ? '起こしましてござる' : '該当のデータが無いゆえ起こしませなんだ',
+    結果: ok ? '起こしましてござる' : PDF_BAD_ || '該当のデータが無いゆえ起こしませなんだ',
     元ファイル: res.file.getName(),
     出来上がり: pdf ? pdf.getName() : '(なし)',
     置き場: pdf ? pdf.getUrl() : '',

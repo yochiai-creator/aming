@@ -59,7 +59,17 @@ function importFile_(file) {
   try {
     const sh = SpreadsheetApp.openById(tmp.id).getSheetByName(cfg_('SRC_SHEET'));
     if (!sh) throw new Error('シート「' + cfg_('SRC_SHEET') + '」がありません: ' + file.getName());
-    const parsed = parseShipValues_(sh.getDataRange().getValues());
+    const values = sh.getDataRange().getValues();
+    const parsed = parseShipValues_(values);
+    // 12/4：Googleシートに変換すると数式が #ERROR! になる版があり、出荷日などが空で台帳を上書きするところだった
+    // → 出荷日が入っているアームが今の台帳の8割未満、または #ERROR! だらけなら取り込まない（次の版を待つ）
+    const shipN = parsed.arms.filter(a => a['出荷日']).length;
+    const curN = loadArms_().filter(a => a['出荷日']).length;
+    let errN = 0; values.forEach(r => r.forEach(c => { if (c === '#ERROR!') errN++; }));
+    if ((curN >= 100 && shipN < curN * 0.8) || errN > 500) {
+      appendRows_(CONFIG.SHEETS.LOG, [[stamp, file.getName() + '（取込中止：Excelが正しく読めない 出荷日あり ' + shipN + ' / 今 ' + curN + '、#ERROR! ' + errN + '）', 0, 0, 0, 0]]);
+      throw new Error('取込を止めました：' + file.getName() + ' が正しく読めません（出荷日あり ' + shipN + ' / 今の台帳 ' + curN + '、#ERROR! ' + errN + ' か所）');
+    }
     const stat = mergeArms_(parsed.arms, stamp, file.getName());
     const dupRows = parsed.dups.map(d => [stamp, 'Excel内で図番+号機が重複', d.key, d.note]);
     if (dupRows.length) appendRows_(CONFIG.SHEETS.CHECK, dupRows);
@@ -123,7 +133,7 @@ function cleanCell_(v) {
   if (v === null || v === undefined) return '';
   if (isDate_(v)) return fmtDate_(v);
   const s = String(v).trim();
-  return /^#(N\/A|NUM!|VALUE!|REF!|DIV\/0!|NAME\?)$/.test(s) ? '' : s;
+  return /^#(N\/A|NUM!|VALUE!|REF!|DIV\/0!|NAME\?|ERROR!)$/.test(s) ? '' : s;
 }
 function isDate_(v) { return Object.prototype.toString.call(v) === '[object Date]'; }
 // 1900年以前（Excelの0日付）や文字列は空にする
