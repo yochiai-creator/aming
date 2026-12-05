@@ -229,6 +229,7 @@ function apiQueueList() {
 
 /** トリガー用：画面を閉じても残った「待ち」を読む（2分以上前のもの） */
 function processQueue() {
+  try { repair1205_(); } catch (e) { console.warn('台帳の修復の予約に失敗: ' + e); }
   const limit = Date.now() + 4 * 60 * 1000, old = Utilities.formatDate(new Date(Date.now() - 120000), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
   queueRows_().filter(r => r['状態'] === '待ち' && r['日時'] < old).forEach(r => { if (Date.now() < limit) apiQueueProcess(r['ID']); });
   // 作り直した写真を元に戻す続き（画面を開かなくても5分おきに進める）

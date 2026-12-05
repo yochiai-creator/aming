@@ -333,3 +333,53 @@ function xlsxParse_(read, sheetName, mkDate, maxCol) {
   }
   return out;
 }
+
+/* ===== 12/5 台帳の修復（1回だけ） =====
+ * 12/5 06:42 の取込が直す前のコードで12/4版を変換のまま入れ、483本の出荷日などが空になった。
+ * processQueue（5分おき）が1回だけ別トリガーで取込をやり直す：①最新（12/4版）をExcelから直接読んで取込
+ * ②駄目なら（中止・時間切れ）その前の版（12/1版）を取り込む。状態はスクリプトプロパティ REPAIR_1205 */
+function repair1205_() {
+  const props = PropertiesService.getScriptProperties();
+  const st = JSON.parse(props.getProperty('REPAIR_1205') || 'null');
+  if (st && st.st === 'done') return;
+  if (!st) {
+    props.setProperty('REPAIR_1205', JSON.stringify({st: 'latest', at: Date.now()}));
+    ScriptApp.newTrigger('repairImportLatest').timeBased().after(30 * 1000).create();
+  } else if (st.st === 'latest' && Date.now() - st.at > 15 * 60 * 1000) {
+    // 最新の取込が時間切れで終わらなかった
+    props.setProperty('REPAIR_1205', JSON.stringify({st: 'prev', at: Date.now(), why: '最新の取込が終わらなかった'}));
+    ScriptApp.newTrigger('repairImportPrev').timeBased().after(30 * 1000).create();
+  } else if (st.st === 'prev' && Date.now() - st.at > 15 * 60 * 1000 && !st.retried) {
+    st.retried = true; st.at = Date.now();
+    props.setProperty('REPAIR_1205', JSON.stringify(st));
+    ScriptApp.newTrigger('repairImportPrev').timeBased().after(30 * 1000).create();
+  }
+}
+function dropTriggers_(fn) { ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === fn).forEach(t => ScriptApp.deleteTrigger(t)); }
+function repairImportLatest() {
+  dropTriggers_('repairImportLatest');
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const r = importLatest(true);
+    props.setProperty('REPAIR_1205', JSON.stringify({st: 'done', at: Date.now(), by: 'latest', res: r}));
+  } catch (e) {
+    console.warn('最新の取込が駄目: ' + e);
+    props.setProperty('REPAIR_1205', JSON.stringify({st: 'prev', at: Date.now(), why: String(e)}));
+    ScriptApp.newTrigger('repairImportPrev').timeBased().after(30 * 1000).create();
+  }
+}
+/** 最新の1つ前の版を取り込む（LAST_IMPORTED は変えない＝次の朝また最新を試す） */
+function repairImportPrev() {
+  dropTriggers_('repairImportPrev');
+  const props = PropertiesService.getScriptProperties();
+  const it = DriveApp.getFolderById(cfg_('INBOX_FOLDER_ID')).getFiles(), list = [];
+  while (it.hasNext()) {
+    const f = it.next();
+    if (CONFIG.SRC_FILE_RE.test(f.getName())) list.push({f: f, key: fileDateKey_(f.getName()) + Utilities.formatDate(f.getDateCreated(), 'Asia/Tokyo', 'yyyyMMddHHmmss')});
+  }
+  list.sort((a, b) => a.key < b.key ? 1 : -1);
+  if (list.length < 2) return;
+  const r = importFile_(list[1].f);
+  const st = JSON.parse(props.getProperty('REPAIR_1205') || '{}');
+  props.setProperty('REPAIR_1205', JSON.stringify({st: 'done', at: Date.now(), by: 'prev', why: st.why || '', res: r}));
+}
