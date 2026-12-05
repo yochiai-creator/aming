@@ -60,22 +60,29 @@ function importFile_(file) {
     const sh = SpreadsheetApp.openById(tmp.id).getSheetByName(cfg_('SRC_SHEET'));
     if (!sh) throw new Error('シート「' + cfg_('SRC_SHEET') + '」がありません: ' + file.getName());
     let values = sh.getDataRange().getValues();
-    // 12/4：変換で #ERROR! だらけ（数式が残った版）なら、Excel が保存した値を直接読む
-    if (xlsxBadCount_(values) > 200) {
-      try {
-        const direct = xlsxSheetValues_(file.getBlob(), cfg_('SRC_SHEET'));
-        console.log('変換で #ERROR! %s か所 → Excelの値を直接読む（#エラー %s か所）', xlsxBadCount_(values), xlsxBadCount_(direct));
-        if (xlsxBadCount_(direct) < xlsxBadCount_(values)) values = direct;
-      } catch (e) { console.warn('Excelの直接読み失敗: ' + e); }
+    // 12/4：変換で #ERROR! だらけ（数式が残った版）なら、Excel が保存した値を直接読む。読めなければ取り込まない（#ERROR! を空欄として入れない）
+    const convBad = xlsxBadCount_(values);
+    if (convBad > 50) {
+      values = null;  // メモリを空ける
+      try { values = xlsxSheetValues_(file.getBlob(), cfg_('SRC_SHEET')); }
+      catch (e) { console.warn('Excelの直接読み失敗: ' + e); }
+      const dBad = values ? xlsxBadCount_(values) : -1;
+      console.log('変換で #ERROR! %s か所 → Excelの値を直接読む（エラー %s か所）', convBad, dBad);
+      if (!values || dBad > 50) {
+        appendRows_(CONFIG.SHEETS.LOG, [[stamp, file.getName() + '（取込中止：変換で #ERROR! ' + convBad + ' か所、Excelの直接読み ' + (values ? 'エラー ' + dBad + ' か所' : '失敗') + '）', 0, 0, 0, 0]]);
+        throw new Error('取込を止めました：' + file.getName() + ' が正しく読めません');
+      }
     }
     const parsed = parseShipValues_(values);
     // 12/4：Googleシートに変換すると数式が #ERROR! になる版があり、出荷日などが空で台帳を上書きするところだった
     // → 出荷日が入っているアームが今の台帳の8割未満、または #ERROR! だらけなら取り込まない（次の版を待つ）
     const shipN = parsed.arms.filter(a => a['出荷日']).length;
+    // 12/5：着工があるのに出荷日が無いアームはふつう0本（12/4版を変換したら300本＝日付の列が #ERROR! で空になっていた）
+    const noShip = parsed.arms.filter(a => a['着工'] && !a['出荷日']).length;
     const curN = loadArms_().filter(a => a['出荷日']).length;
     const errN = xlsxBadCount_(values);
-    if ((curN >= 100 && shipN < curN * 0.8) || errN > 500) {
-      appendRows_(CONFIG.SHEETS.LOG, [[stamp, file.getName() + '（取込中止：Excelが正しく読めない 出荷日あり ' + shipN + ' / 今 ' + curN + '、#ERROR! ' + errN + '）', 0, 0, 0, 0]]);
+    if ((curN >= 100 && shipN < curN * 0.8) || errN > 500 || noShip > 30) {
+      appendRows_(CONFIG.SHEETS.LOG, [[stamp, file.getName() + '（取込中止：Excelが正しく読めない 出荷日あり ' + shipN + ' / 今 ' + curN + '、#ERROR! ' + errN + '、着工ありで出荷日なし ' + noShip + '）', 0, 0, 0, 0]]);
       throw new Error('取込を止めました：' + file.getName() + ' が正しく読めません（出荷日あり ' + shipN + ' / 今の台帳 ' + curN + '、#ERROR! ' + errN + ' か所）');
     }
     const stat = mergeArms_(parsed.arms, stamp, file.getName());
@@ -225,7 +232,7 @@ if (typeof module !== 'undefined') module.exports = {parseShipValues_, fmtDate_,
  * 返す形は getValues() と同じ（日付書式の数値は Date、エラーは '#REF!' 等の文字）。 */
 function xlsxBadCount_(values) {
   let n = 0;
-  values.forEach(r => r.forEach(c => { if (typeof c === 'string' && /^#(ERROR!|REF!|NAME\?|N\/A)$/.test(c)) n++; }));
+  values.forEach(r => r.forEach(c => { if (typeof c === 'string' && /^#(ERROR!|REF!|NAME\?)$/.test(c)) n++; }));
   return n;
 }
 /** ファイル → {values, via}。まず今まで通り Googleシートに変換、#ERROR! だらけなら Excel の値を直接読む */
