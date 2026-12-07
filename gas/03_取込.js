@@ -383,3 +383,18 @@ function repairImportPrev() {
   const st = JSON.parse(props.getProperty('REPAIR_1205') || '{}');
   props.setProperty('REPAIR_1205', JSON.stringify({st: 'done', at: Date.now(), by: 'prev', why: st.why || '', res: r}));
 }
+
+/* ===== 取込を今すぐ（12/7〜） =====
+ * クラウドからは関数を実行できないので、IMPORT_NOW_REQ を変えて push すると processQueue（5分おき）が1回だけ
+ * 別トリガーで importLatest を動かす（済はスクリプトプロパティ IMPORT_NOW_DONE） */
+const IMPORT_NOW_REQ = '2026-12-07';
+function importNowReq_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('IMPORT_NOW_DONE') === IMPORT_NOW_REQ) return;
+  props.setProperty('IMPORT_NOW_DONE', IMPORT_NOW_REQ);
+  ScriptApp.newTrigger('importNowRun').timeBased().after(30 * 1000).create();
+}
+function importNowRun() {
+  dropTriggers_('importNowRun');
+  importLatest();
+}
